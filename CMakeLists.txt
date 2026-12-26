@@ -58,6 +58,8 @@ if(ANDROID)
   set_target_properties(water PROPERTIES OUTPUT_NAME water)
   target_link_libraries(water PRIVATE story third_party native_app_glue
     android log EGL GLESv3 OpenSLES)  # aaudio is found by miniaudio at run time, and there is no stub for android-24
+  # Nothing here calls the glue by name, so the linker would leave it, and NativeActivity with it, out.
+  target_link_options(water PRIVATE "-uANativeActivity_onCreate")
 else()
   set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
   set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
