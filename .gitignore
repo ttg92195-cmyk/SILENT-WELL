@@ -5,3 +5,8 @@ shots/
 settings.ini
 __pycache__/
 tools/voices/out/
+android/.gradle/
+android/.cxx/
+android/app/build/
+android/local.properties
+android/.idea/

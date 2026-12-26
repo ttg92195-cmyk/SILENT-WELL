@@ -21,7 +21,16 @@ static std::string source(const std::string& name) {
 }
 
 static GLuint compile(GLenum type, const std::string& name) {
+#ifdef WATER_GLES
+    // A phone wants its own version, and a size for everything: some of the light comes
+    // through textures, and the low default would flatten it.
+    const std::string text = "#version 300 es\n"
+                             "precision highp float;\nprecision highp int;\n"
+                             "precision highp sampler2D;\nprecision highp sampler3D;\n"
+                             "precision highp sampler2DArray;\n" + source(name);
+#else
     const std::string text = "#version 330 core\n" + source(name);
+#endif
     const char* c = text.c_str();
     const GLuint s = glCreateShader(type);
     glShaderSource(s, 1, &c, nullptr);
@@ -95,7 +104,8 @@ void Target::make(int width, int height, std::vector<GLenum> formats, bool withD
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
     }
     if (bufs.empty()) {
-        glDrawBuffer(GL_NONE);
+        const GLenum none = GL_NONE;
+        glDrawBuffers(1, &none);
         glReadBuffer(GL_NONE);
     } else {
         glDrawBuffers(static_cast<GLsizei>(bufs.size()), bufs.data());
@@ -121,6 +131,16 @@ void drawFullscreen() {
     if (!vao) glGenVertexArrays(1, &vao);
     glBindVertexArray(vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+void drawTo(int attachments) {
+#ifdef WATER_GLES
+    // A phone cannot mask one attachment at a time, but listing the buffers does the same work.
+    static const GLenum all[3] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2};
+    glDrawBuffers(attachments, all);
+#else
+    (void)attachments;
+#endif
 }
 
 GLuint picture(const std::string& path) {

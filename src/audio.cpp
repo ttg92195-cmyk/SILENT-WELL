@@ -1282,6 +1282,13 @@ void Audio::start(bool device) {
     ma_device_start(&m.device);
 }
 
+void Audio::pauseDevice(bool paused) {
+    Impl& m = *impl_;
+    if (!m.running) return;
+    if (paused) ma_device_stop(&m.device);
+    else ma_device_start(&m.device);
+}
+
 void Audio::render(float* stereo, int frames) {
     std::fill(stereo, stereo + 2 * frames, 0.0f);
     std::lock_guard<std::mutex> hold(impl_->lock);

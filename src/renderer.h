@@ -95,4 +95,8 @@ private:
     int pace_ = 0, asked_ = 0;
     GLuint clocks_[4] = {0, 0, 0, 0};
     float cost_ = 0, behind_ = 0, spare_ = 0, wait_ = 0;
+#ifdef WATER_GLES
+    bool gpuTimer_ = false;  // only if the phone offers EXT_disjoint_timer_query
+    void (*getq64_)(GLuint, GLuint64*) = nullptr;
+#endif
 };

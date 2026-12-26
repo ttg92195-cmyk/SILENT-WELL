@@ -37,3 +37,4 @@ struct Target {  // a framebuffer with up to three color textures, and perhaps a
 GLuint texture2D(int w, int h, GLenum internal, GLenum format, GLenum type, const void* data, GLint filter, GLint wrap);
 GLuint picture(const std::string& path);  // a color picture in assets
 void drawFullscreen();
+void drawTo(int attachments);  // GLES: choose which of the three attachments receive the drawing

@@ -65,6 +65,23 @@ cmake --build build --config Release
 On Linux, install the X11 and OpenGL development packages first. To build the Windows version
 from Linux, add `-DCMAKE_TOOLCHAIN_FILE=cmake/mingw.cmake`.
 
+## Android
+
+The phone is served by the same CMakeLists. NativeActivity opens the window, GLES 3 takes the
+place of OpenGL 3.3 (the shaders are given their version and a size at `src/gl_util.cpp`),
+and a finger does what the mouse and the keys did: the left of the screen walks, the rest looks,
+a tap uses, and the small switches carry the flashlight, the notebook, the pause and the numbers.
+GitHub Actions builds the APK on every push; the file is under the run's Artifacts as
+`WhatTheWaterWasTold-debug-apk`. To build it where you stand:
+
+```
+gradle -p android assembleDebug     # the APK lands in android/app/build/outputs/apk/debug
+```
+
+It needs the Android SDK and NDK (`ndkVersion` the Gradle plugin chooses). For now the arm64
+phones only. The GL context is kept when the phone turns away, so what was on screen comes back
+as it was; if the phone throws the game out altogether, it starts from the title again.
+
 ## Test
 
 ```

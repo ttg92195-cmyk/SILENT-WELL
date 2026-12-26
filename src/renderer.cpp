@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <future>
 #include <map>
 #include <stdexcept>
@@ -13,6 +14,13 @@
 #include "assets.h"
 #include "stb_image.h"
 #include "ui.h"
+
+#ifdef WATER_GLES
+#include <EGL/egl.h>
+#ifndef GL_TIME_ELAPSED
+#define GL_TIME_ELAPSED 0x88BF  // the timer query rides in on EXT_disjoint_timer_query
+#endif
+#endif
 
 using glm::mat4;
 using glm::vec2;
@@ -474,17 +482,36 @@ void Renderer::frameUniforms(Shader& s, const View& v) {
 
 void Renderer::keepUp(float dt) {
     if (asked_ < 4) return;
+    float spentMs = 0;
+#ifdef WATER_GLES
+    if (gpuTimer_) {
+        GLuint there = 0;
+        glGetQueryObjectuiv(clocks_[asked_ % 4], GL_QUERY_RESULT_AVAILABLE, &there);  // the oldest: four pictures back
+        if (!there) return;
+        GLuint64 spent = 0;
+        getq64_(clocks_[asked_ % 4], &spent);
+        spentMs = static_cast<float>(spent) * 1e-6f;
+    } else {
+        spentMs = dt * 1000.0f;  // the wall clock stands in for the GPU's, and a phone on time is a little past it
+    }
+#else
     GLint there = 0;
     glGetQueryObjectiv(clocks_[asked_ % 4], GL_QUERY_RESULT_AVAILABLE, &there);  // the oldest: four pictures back
     if (!there) return;
     GLuint64 spent = 0;
     glGetQueryObjectui64v(clocks_[asked_ % 4], GL_QUERY_RESULT, &spent);
-    cost_ += (static_cast<float>(spent) * 1e-6f - cost_) * std::min(1.0f, 8.0f * dt);
+    spentMs = static_cast<float>(spent) * 1e-6f;
+#endif
+    cost_ += (spentMs - cost_) * std::min(1.0f, 8.0f * dt);
     wait_ = std::max(0.0f, wait_ - dt);
-    constexpr float kEnough = 15.2f;  // sixty pictures a second, and a little to spare
+#ifdef WATER_GLES
+    const float enough = gpuTimer_ ? 15.2f : 24.0f;  // without the GPU's clock the wall clock speaks, and it speaks late
+#else
+    constexpr float enough = 15.2f;  // sixty pictures a second, and a little to spare
+#endif
     const float next = pace_ > 0 ? kPace[pace_ - 1] / kPace[pace_] : 1;
-    behind_ = cost_ > kEnough ? behind_ + dt : 0;
-    spare_ = pace_ > 0 && wait_ <= 0 && cost_ * next * next < kEnough * 0.85f ? spare_ + dt : 0;
+    behind_ = cost_ > enough ? behind_ + dt : 0;
+    spare_ = pace_ > 0 && wait_ <= 0 && cost_ * next * next < enough * 0.85f ? spare_ + dt : 0;
     const int before = pace_;
     if (behind_ > 0.6f && pace_ < 4) ++pace_, wait_ = 20;  // it has only just been too much
     else if (spare_ > 4) --pace_;
@@ -497,7 +524,21 @@ void Renderer::keepUp(float dt) {
 void Renderer::draw(const View& v, GLuint output) {
     shadeRoom(*v.place);
     if (!clocks_[0]) glGenQueries(4, clocks_);
+#ifdef WATER_GLES
+    if (!gpuTimer_) {
+        const char* have = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+        gpuTimer_ = have && std::strstr(have, "GL_EXT_disjoint_timer_query") != nullptr;
+        if (gpuTimer_) {
+            auto fn = eglGetProcAddress("glGetQueryObjectui64vEXT");
+            if (!fn) fn = eglGetProcAddress("glGetQueryObjectui64v");
+            getq64_ = reinterpret_cast<void (*)(GLuint, GLuint64*)>(fn);
+            gpuTimer_ = getq64_ != nullptr;
+        }
+    }
+    if (gpuTimer_) glBeginQuery(GL_TIME_ELAPSED, clocks_[asked_ % 4]);
+#else
     glBeginQuery(GL_TIME_ELAPSED, clocks_[asked_ % 4]);
+#endif
     ++asked_;
     const Loaded& l = places_.at(v.place);
     frame_ = std::fmod(frame_ + 1.0f, 64.0f);
@@ -594,7 +635,11 @@ void Renderer::draw(const View& v, GLuint output) {
     gbuffer_.bind("uHeightmap", 2, l.siltMap);
     gbuffer_.set("uHeightmapRect", l.siltRect);
     drawModel(l.floor, viewProj_, true);
+#ifdef WATER_GLES
+    drawTo(2);  // what is on a thing gets the light the thing gets, and the material keeps what it had
+#else
     glColorMaski(2, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);  // what is on a thing gets the light the thing gets
+#endif
     if (!v.place->stains.empty()) {
         stain_.use();
         stain_.set("uViewProj", viewProj_);
@@ -606,7 +651,11 @@ void Renderer::draw(const View& v, GLuint output) {
         glBindVertexArray(planeVao_);
         const auto lay = [&](const Stain& s, int kind) {
             const bool covers = kind == Stain::Peeling;
+#ifdef WATER_GLES
+            drawTo(covers ? 2 : 1);  // the rim writes only what the light sees
+#else
             for (GLuint k : {0u, 1u}) glColorMaski(k, covers || k == 0, covers || k == 0, covers || k == 0, covers);
+#endif
             if (covers) glDisable(GL_BLEND);
             else glEnable(GL_BLEND), glBlendFunc(GL_ZERO, GL_SRC_COLOR);
             stain_.set("uModel", s.at);
@@ -620,7 +669,11 @@ void Renderer::draw(const View& v, GLuint output) {
             lay(s, s.kind);
             if (s.kind == Stain::Peeling) lay(s, Stain::Rim);
         }
+#ifdef WATER_GLES
+        drawTo(2);
+#else
         for (GLuint k : {0u, 1u}) glColorMaski(k, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+#endif
         glDisable(GL_POLYGON_OFFSET_FILL);
         glDisable(GL_BLEND);
         glDepthMask(GL_TRUE);
@@ -634,7 +687,11 @@ void Renderer::draw(const View& v, GLuint output) {
         glBindVertexArray(d.vao);
         glDrawArrays(GL_TRIANGLES, 0, d.count);
     }
+#ifdef WATER_GLES
+    drawTo(3);  // and the material is written to again
+#else
     glColorMaski(2, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+#endif
     glDisable(GL_DEPTH_TEST);
 
     const auto smooth = [&](Target& a, Target& b) {
@@ -750,5 +807,9 @@ void Renderer::draw(const View& v, GLuint output) {
     fxaa_.bind("uSource", 0, film_.color[0]);
     fxaa_.set("uTexel", vec2(1.0f / outW_, 1.0f / outH_));
     drawFullscreen();
+#ifdef WATER_GLES
+    if (gpuTimer_) glEndQuery(GL_TIME_ELAPSED);
+#else
     glEndQuery(GL_TIME_ELAPSED);
+#endif
 }

@@ -17,16 +17,11 @@ if(MINGW)
   add_link_options(-static)  # one file, no compiler DLLs beside it
 endif()
 
-# Libraries (all vendored, so a build needs no downloads)
-set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
-set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
-set(USE_MSVC_RUNTIME_LIBRARY_DLL OFF CACHE BOOL "" FORCE)
-add_subdirectory(third_party/glfw EXCLUDE_FROM_ALL)
-
 find_package(Threads REQUIRED)
+
+if(ANDROID)
+  add_compile_definitions(WATER_GLES=1)  # the glad header turns into the system GLES 3
+endif()
 
 add_library(third_party STATIC src/third_party.cpp)
 target_include_directories(third_party SYSTEM PUBLIC
@@ -52,14 +47,37 @@ add_custom_command(OUTPUT ${EMBEDDED} ${EMBEDDED_RC}
 add_library(story STATIC src/story.cpp src/office_script.cpp src/diner_script.cpp src/gatehouse_script.cpp src/wellhouse_script.cpp src/post_script.cpp src/school_script.cpp src/meeting_script.cpp src/hale_script.cpp src/telling_script.cpp)
 target_include_directories(story PUBLIC src)
 
-add_executable(water WIN32
-  src/main.cpp src/assets.cpp src/gl_util.cpp src/geometry.cpp src/place.cpp src/lightfield.cpp src/furniture.cpp src/clutter.cpp src/office_world.cpp src/gatehouse_world.cpp src/diner_world.cpp src/wellhouse_world.cpp src/valley.cpp src/scenery.cpp src/ruins.cpp src/told.cpp src/street_world.cpp src/postoffice.cpp src/school_world.cpp src/meeting_world.cpp src/hale_world.cpp src/kitchen_world.cpp
-  src/renderer.cpp src/ui.cpp src/audio.cpp src/game.cpp src/office.cpp src/diner.cpp src/gatehouse.cpp src/wellhouse.cpp src/school.cpp src/meetinghouse.cpp src/hale.cpp src/keepsakes.cpp src/telling.cpp src/endings.cpp src/autoplay.cpp src/figure.cpp ${EMBEDDED} ${EMBEDDED_RC})
-set_target_properties(water PROPERTIES OUTPUT_NAME WhatTheWaterWasTold)
-target_link_libraries(water PRIVATE story third_party glfw)
-if(MSVC)
-  target_link_options(water PRIVATE /ENTRY:mainCRTStartup)
-elseif(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+if(ANDROID)
+  # The phone: a shared library NativeActivity can hold, with GLES 3 in place of OpenGL.
+  set(APP_GLUE ${ANDROID_NDK}/sources/android/native_app_glue)
+  add_library(native_app_glue STATIC ${APP_GLUE}/android_native_app_glue.c)
+  target_include_directories(native_app_glue SYSTEM PUBLIC ${APP_GLUE})
+  add_library(water SHARED
+    src/android_main.cpp src/assets.cpp src/gl_util.cpp src/geometry.cpp src/place.cpp src/lightfield.cpp src/furniture.cpp src/clutter.cpp src/office_world.cpp src/gatehouse_world.cpp src/diner_world.cpp src/wellhouse_world.cpp src/valley.cpp src/scenery.cpp src/ruins.cpp src/told.cpp src/street_world.cpp src/postoffice.cpp src/school_world.cpp src/meeting_world.cpp src/hale_world.cpp src/kitchen_world.cpp
+    src/renderer.cpp src/ui.cpp src/audio.cpp src/game.cpp src/office.cpp src/diner.cpp src/gatehouse.cpp src/wellhouse.cpp src/school.cpp src/meetinghouse.cpp src/hale.cpp src/keepsakes.cpp src/telling.cpp src/endings.cpp src/autoplay.cpp src/figure.cpp ${EMBEDDED})
+  set_target_properties(water PROPERTIES OUTPUT_NAME water)
+  target_link_libraries(water PRIVATE story third_party native_app_glue
+    android log EGL GLESv3 OpenSLES)  # aaudio is found by miniaudio at run time, and there is no stub for android-24
+else()
+  set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
+  set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+  set(USE_MSVC_RUNTIME_LIBRARY_DLL OFF CACHE BOOL "" FORCE)
+  add_subdirectory(third_party/glfw EXCLUDE_FROM_ALL)
+
+  add_executable(water WIN32
+    src/main.cpp src/assets.cpp src/gl_util.cpp src/geometry.cpp src/place.cpp src/lightfield.cpp src/furniture.cpp src/clutter.cpp src/office_world.cpp src/gatehouse_world.cpp src/diner_world.cpp src/wellhouse_world.cpp src/valley.cpp src/scenery.cpp src/ruins.cpp src/told.cpp src/street_world.cpp src/postoffice.cpp src/school_world.cpp src/meeting_world.cpp src/hale_world.cpp src/kitchen_world.cpp
+    src/renderer.cpp src/ui.cpp src/audio.cpp src/game.cpp src/office.cpp src/diner.cpp src/gatehouse.cpp src/wellhouse.cpp src/school.cpp src/meetinghouse.cpp src/hale.cpp src/keepsakes.cpp src/telling.cpp src/endings.cpp src/autoplay.cpp src/figure.cpp ${EMBEDDED} ${EMBEDDED_RC})
+  set_target_properties(water PROPERTIES OUTPUT_NAME WhatTheWaterWasTold)
+  target_link_libraries(water PRIVATE story third_party glfw)
+  if(MSVC)
+    target_link_options(water PRIVATE /ENTRY:mainCRTStartup)
+  endif()
+endif()
+
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
   target_compile_options(water PRIVATE -Wall -Wextra)
   target_compile_options(story PRIVATE -Wall -Wextra)
 endif()

@@ -31,8 +31,15 @@ static EmbeddedAsset blob(const char* path, int id) {
 #define KEEP \".section .rodata\\n\"
 #define BACK \".text\\n\"
 #endif
+// Hidden, so a shared library reaches them by where they stand, not through a table:
+// the end of a blob is not always a tidy distance from where it starts.
+#if defined(__ELF__)
+#define WATER_HIDDEN __attribute__((visibility(\"hidden\")))
+#else
+#define WATER_HIDDEN
+#endif
 #define TAKE(file, id) __asm__(KEEP \".balign 16\\nwater_blob\" #id \":\\n.incbin \\\"\" file \"\\\"\\nwater_blob_end\" #id \":\\n\" BACK); \\
-    extern \"C\" const unsigned char blob##id[] __asm__(\"water_blob\" #id), blobEnd##id[] __asm__(\"water_blob_end\" #id);
+    extern \"C\" WATER_HIDDEN const unsigned char blob##id[] __asm__(\"water_blob\" #id), blobEnd##id[] __asm__(\"water_blob_end\" #id);
 #define BLOB(path, file, id) {path, blob##id, static_cast<unsigned>(blobEnd##id - blob##id)}
 ")
   set(id 1)
