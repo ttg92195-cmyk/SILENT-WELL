@@ -28,7 +28,14 @@ using glm::vec3;
 using glm::vec4;
 
 static constexpr float kNear = 0.04f;
+#ifdef WATER_GLES
+// A phone keeps its shadows small: four places' worth at the old size filled most of a gigabyte.
+static constexpr int kShadowSize = 1024;
+static constexpr int kKeyShadowMax = 1024;
+#else
 static constexpr int kShadowSize = 2048;
+static constexpr int kKeyShadowMax = 4096;
+#endif
 
 static void shadowTarget(Target& t, int size) {
     t.make(size, size, {}, true);
@@ -359,9 +366,10 @@ void Renderer::shadeRoom(const Place& w) {
     for (auto& [place, other] : places_)
         if (other.keyShadow.fbo && ++kept && (!oldest || other.seen < oldest->seen)) oldest = &other;
     if (kept >= 4) oldest->keyShadow.free(), oldest->keyLive.free(), oldest->spillShadow.free();
-    shadeKey(l, l.keyShadow, w.keyView, w.keySize);
-    if (w.movers) shadowTarget(l.keyLive, w.keySize);
-    if (w.spill.w > 0) shadeKey(l, l.spillShadow, w.spillView, w.keySize);
+    const int size = std::min(w.keySize, kKeyShadowMax);
+    shadeKey(l, l.keyShadow, w.keyView, size);
+    if (w.movers) shadowTarget(l.keyLive, size);
+    if (w.spill.w > 0) shadeKey(l, l.spillShadow, w.spillView, size);
 }
 
 // Little that the great light throws a shadow of ever moves, so this is drawn once.

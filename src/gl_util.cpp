@@ -1,10 +1,71 @@
 #include "gl_util.h"
 
+#include <cstring>
 #include <sstream>
 #include <stdexcept>
 
 #include "assets.h"
 #include "stb_image.h"
+
+// One lookup, at the first picture: what this machine will draw a float picture onto.
+// A phone is free to refuse float framebuffers, and then the game runs on plain bytes,
+// a little plainer, instead of dying before its first room.
+struct Floatness { bool full = false, half = false; };
+
+static Floatness floatness() {
+    static const Floatness have = [] {
+        Floatness f;
+#ifdef WATER_GLES
+        GLint major = 0, minor = 0;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_MINOR_VERSION, &minor);
+        if (major > 3 || (major == 3 && minor >= 2)) f.full = f.half = true;  // GLES 3.2 keeps the floats to itself
+        else {
+            const char* list = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+            if (list) {
+                f.full = std::strstr(list, "EXT_color_buffer_float") != nullptr;
+                f.half = f.full || std::strstr(list, "EXT_color_buffer_half_float") != nullptr;
+            }
+        }
+#else
+        f.full = f.half = true;
+#endif
+        return f;
+    }();
+    return have;
+}
+
+// GLES is strict about what may be paired with what. Desktop GL forgives; a phone does not.
+static GLenum sizedType(GLenum internal) {
+    switch (internal) {
+        case GL_RGBA8: case GL_RGB8: case GL_R8: case GL_SRGB8_ALPHA8:
+            return GL_UNSIGNED_BYTE;
+        default:
+            return GL_FLOAT;  // the float kinds, and the depth
+    }
+}
+
+static GLenum sizedFormat(GLenum internal) {
+    switch (internal) {
+        case GL_R8: case GL_R16F: return GL_RED;
+        case GL_RG16F: return GL_RG;
+        case GL_R11F_G11F_B10F: return GL_RGB;
+        default: return GL_RGBA;
+    }
+}
+
+// What a framebuffer here will take, choosing plainer colors when floats are refused.
+static GLenum renderable(GLenum internal) {
+    const Floatness f = floatness();
+    switch (internal) {
+        case GL_RGBA16F: case GL_RGB16F:
+            return f.full || f.half ? internal : GL_RGBA8;
+        case GL_R11F_G11F_B10F:
+            return f.full ? internal : (f.half ? GL_RGBA16F : GL_RGBA8);
+        default:
+            return internal;
+    }
+}
 
 static std::string source(const std::string& name) {
     std::istringstream in(asset("assets/shaders/" + name + ".glsl"));
@@ -94,7 +155,8 @@ void Target::make(int width, int height, std::vector<GLenum> formats, bool withD
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     std::vector<GLenum> bufs;
     for (size_t k = 0; k < formats.size(); ++k) {
-        color[k] = texture2D(w, h, formats[k], GL_RGBA, GL_FLOAT, nullptr, GL_LINEAR, GL_CLAMP_TO_EDGE);
+        const GLenum internal = renderable(formats[k]);
+        color[k] = texture2D(w, h, internal, sizedFormat(internal), sizedType(internal), nullptr, GL_LINEAR, GL_CLAMP_TO_EDGE);
         const GLenum slot = GL_COLOR_ATTACHMENT0 + static_cast<GLenum>(k);
         glFramebufferTexture2D(GL_FRAMEBUFFER, slot, GL_TEXTURE_2D, color[k], 0);
         bufs.push_back(slot);
@@ -110,7 +172,12 @@ void Target::make(int width, int height, std::vector<GLenum> formats, bool withD
     } else {
         glDrawBuffers(static_cast<GLsizei>(bufs.size()), bufs.data());
     }
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("framebuffer not supported");
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        std::ostringstream why;
+        why << std::hex << "framebuffer not supported:";
+        for (GLenum f : formats) why << " " << f;
+        throw std::runtime_error(why.str());
+    }
 }
 
 void Target::use() const {

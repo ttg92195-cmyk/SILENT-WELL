@@ -3,10 +3,12 @@
 // The order of everything is the order main.cpp follows, so the two stay honest.
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -80,7 +82,12 @@ void complain(const std::string& what) {
 
 std::string settingsPath() {
     std::error_code ignored;
-    const std::string dir = std::string(activity_->internalDataPath) + "/.config/what-the-water-was-told";
+    // Most phones say where private files go; a few hand over nothing, and then the outside is asked.
+    const char* home = activity_->internalDataPath && *activity_->internalDataPath
+        ? activity_->internalDataPath
+        : activity_->externalDataPath;
+    if (!home || !*home) throw std::runtime_error("nowhere to keep the settings");
+    const std::string dir = std::string(home) + "/.config/what-the-water-was-told";
     std::filesystem::create_directories(dir, ignored);
     return dir + "/settings.ini";
 }
@@ -309,8 +316,28 @@ void onCommand(android_app* app, int32_t cmd) {
     }
 }
 
+// The picture shown while everything pours in, with a little bar of progress under the words.
+void loadingFrame(android_app* app, Ui& ui, int done, int total, const char* line) {
+    if (!surfaced) return;
+    const int w = ANativeWindow_getWidth(app->window), h = ANativeWindow_getHeight(app->window);
+    if (w <= 0 || h <= 0) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ui.begin(w, h, 0);
+    ui.centered(Face::Type, 24, ui.width() / 2, 540, line, {0.62f, 0.61f, 0.57f, 1});
+    if (total > 0) {
+        const float wide = ui.width();
+        ui.panel(Panel::Flat, wide / 2 - 180, 610, 360, 6, glm::vec4(1, 1, 1, 0.12f));
+        ui.panel(Panel::Flat, wide / 2 - 180, 610, 360.0f * static_cast<float>(done) / static_cast<float>(total), 6, glm::vec4(0.62f, 0.61f, 0.57f, 0.55f));
+    }
+    eglSwapBuffers(display_, surface_);
+}
+
 int run(android_app* app) {
     activity_ = app->activity;
+    LOG("the water begins to move");
     const std::string settingsFile = settingsPath();
     Settings settings;
     settings.load(settingsFile);
@@ -319,8 +346,9 @@ int run(android_app* app) {
 
     display_ = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (display_ == EGL_NO_DISPLAY || !eglInitialize(display_, nullptr, nullptr)) throw std::runtime_error("EGL did not start.");
+    // An opaque surface composites faster than a clear one, and the game has nothing to see through anyway.
     const EGLint cfgAttr[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-                              EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 0, EGL_NONE};
+                              EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 0, EGL_DEPTH_SIZE, 0, EGL_NONE};
     EGLint have = 0;
     if (!eglChooseConfig(display_, cfgAttr, &config_, 1, &have) || have < 1) throw std::runtime_error("No GLES 3 surface on this phone.");
     const EGLint ctxAttr[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
@@ -331,27 +359,53 @@ int run(android_app* app) {
     app->onAppCmd = onCommand;
     app->onInputEvent = onInput;
 
-    // Wait for the window, then the loading words, then everything else, as on the desk.
-    while (!surfaced) {
+    // Everything the phone says arrives here: the window, the fingers, the going to sleep.
+    // While the water pours in, this thread keeps answering, or the phone judges it dead and closes the game.
+    const auto pump = [&] {
         int events;
         android_poll_source* source = nullptr;
-        while (ALooper_pollAll(-1, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
+        while (ALooper_pollAll(0, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
             if (source) source->process(app, source);
-            if (app->destroyRequested) return 0;
-            if (surfaced) break;
+            if (app->destroyRequested) return false;
         }
-    }
+        return true;
+    };
+    const auto waitSurface = [&] {
+        while (!surfaced) {
+            int events;
+            android_poll_source* source = nullptr;
+            while (ALooper_pollAll(-1, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
+                if (source) source->process(app, source);
+                if (surfaced || app->destroyRequested) break;
+            }
+            if (app->destroyRequested) return false;
+        }
+        return true;
+    };
+    if (!waitSurface()) return 0;
 
-    int width = ANativeWindow_getWidth(app->window), height = ANativeWindow_getHeight(app->window);
     Ui ui;
     ui.init();
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, width, height);
-    glClearColor(0, 0, 0, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
-    ui.begin(width, height, 0);
-    ui.centered(Face::Type, 24, ui.width() / 2, 540, "Pouring the water in...", {0.62f, 0.61f, 0.57f, 1});
-    eglSwapBuffers(display_, surface_);
+
+    // The pouring: twenty steps from here to the first room, each one answered, each one shown.
+    std::atomic<int> done{0};
+    std::exception_ptr trouble;
+    const auto step = [&](const char* what, auto&& work) {
+        if (!trouble) {
+            try {
+                work();
+            } catch (...) {
+                trouble = std::current_exception();
+                LOG("failed at %s", what);
+            }
+        }
+        ++done;
+    };
+    const int total = 20;
+    const auto pour = [&] {
+        pump();
+        loadingFrame(app, ui, done.load(), total, "Pouring the water in...");
+    };
 
     // The places and the sounds are made from scratch at every start, side by side.
     World world;
@@ -365,32 +419,42 @@ int run(android_app* app) {
     KitchenPlace kitchen;
     Audio audio;
     app->userData = &audio;
-    std::thread sounds([&] { audio.start(true); });
-    std::thread midnight([&] { counter.build(); });
-    std::thread uphill([&] { street.build(); });
-    std::thread top([&] { ruin.build(), lesson.build(), home.build(); });
-    std::thread hill([&] { hollow.build(), meeting.build(), kitchen.build(); });
-    world.build();
-    room.build();
-    yard.build();
+
+    std::thread sounds([&] { step("the sounds", [&] { audio.start(true); }); });
+    std::thread midnight([&] { step("the diner", [&] { counter.build(); }); });
+    std::thread uphill([&] { step("the street", [&] { street.build(); }); });
+    std::thread top([&] { step("the school", [&] { ruin.build(); lesson.build(); home.build(); }); });
+    std::thread hill([&] { step("the meetinghouse", [&] { hollow.build(); meeting.build(); kitchen.build(); }); });
+
+    step("the wellhouse", [&] { world.build(); });
+    pour();
+    step("the office", [&] { room.build(); });
+    pour();
+    step("the gatehouse", [&] { yard.build(); });
+    while (done.load() < 8) {  // our three, and the five on their threads
+        if (!pump()) break;
+        loadingFrame(app, ui, done.load(), total, "Pouring the water in...");
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    sounds.join();
     midnight.join();
     uphill.join();
     top.join();
     hill.join();
-    sounds.join();
+    if (trouble) std::rethrow_exception(trouble);
+    if (app->destroyRequested) return 0;  // the phone gave up while the pour ran; no light is needed then
+
     Renderer renderer;
-    renderer.init(1024);
-    renderer.load(world, ui);
-    renderer.load(room, ui);
-    renderer.load(counter, ui);
-    renderer.load(yard, ui);
-    renderer.load(street, ui);
-    renderer.load(ruin, ui);
-    renderer.load(lesson, ui);
-    renderer.load(hollow, ui);
-    renderer.load(meeting, ui);
-    renderer.load(home, ui);
-    renderer.load(kitchen, ui);
+    step("the light", [&] { renderer.init(1024); });
+    if (trouble) std::rethrow_exception(trouble);
+    const Place* const rooms[11] = {&world, &room, &counter, &yard, &street, &ruin, &lesson, &hollow, &meeting, &home, &kitchen};
+    for (const Place* p : rooms) {
+        if (!waitSurface()) return 0;  // the phone turned away mid-pour; wait, then go on where it left off
+        step("a room", [&] { renderer.load(*p, ui); });
+        pour();
+    }
+    if (trouble) std::rethrow_exception(trouble);
+    LOG("the water is in");
     Office office(room);
     Diner diner(counter);
     Gatehouse gatehouse(yard);
@@ -406,17 +470,21 @@ int run(android_app* app) {
     audio.voices(settings.voices);
     audio.weather(settings.weather);
 
+    touches.pending = Wishes();  // whatever a finger wanted while the pour ran is forgotten
+
+    // A phone starts a little humbler: Low and Medium are honored, but High means Medium here,
+    // and the picture still steps down on its own when the graphics card falls behind.
+    const float topScale = std::min(settings.renderScale(), 0.8f);
+
     std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
-    width = height = 0;  // so the first pass through the loop fits the picture to the window
+    int width = 0, height = 0, detail = settings.detail;
     while (!app->destroyRequested && !game.quit()) {
-        int events;
-        android_poll_source* source = nullptr;
-        while (ALooper_pollAll(surfaced ? 0 : -1, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
-            if (source) source->process(app, source);
-            if (app->destroyRequested) break;
+        if (!pump()) break;
+        if (!surfaced) {  // the phone turned away; wait for it to turn back
+            if (!waitSurface()) break;
+            last = std::chrono::steady_clock::now();
+            continue;
         }
-        if (app->destroyRequested || game.quit()) break;
-        if (!surfaced) continue;
 
         const auto now = std::chrono::steady_clock::now();
         float dt = std::chrono::duration<float>(now - last).count();
@@ -424,10 +492,11 @@ int run(android_app* app) {
         dt = std::min(dt, 0.05f);
 
         const int w = ANativeWindow_getWidth(app->window), h = ANativeWindow_getHeight(app->window);
-        if (w != width || h != height) {
+        if (w > 0 && h > 0 && (w != width || h != height || settings.detail != detail)) {
             width = w;
             height = h;
-            renderer.resize(w, h, settings.renderScale());
+            detail = settings.detail;
+            renderer.resize(w, h, topScale);
         }
 
         Input in;

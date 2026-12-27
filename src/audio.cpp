@@ -1044,7 +1044,7 @@ struct Audio::Impl {
     float volume = 0.8f, volumeNow = 0, weather = 1, weatherNow = 1;
     uint64_t clock = 0;
     ma_device device{};
-    bool running = false;
+    std::atomic<bool> running = false;  // the device thread and the app thread both ask
 
     std::vector<Buffer>& bank(Sound s) { return once[static_cast<int>(s)]; }
     void add(Sound s, float gain, float pitch, bool placed, glm::vec3 at) {

@@ -82,6 +82,15 @@ It needs the Android SDK and NDK (`ndkVersion` the Gradle plugin chooses). For n
 phones only. The GL context is kept when the phone turns away, so what was on screen comes back
 as it was; if the phone throws the game out altogether, it starts from the title again.
 
+While the water pours in, the loading words keep answering the phone, so a touch or a turn away
+never gets it judged dead; the little bar under the words tells how much is left. A phone that
+refuses float pictures runs on plain bytes instead of dying before its first room, and a phone
+that keeps no float framebuffers at all keeps its shadows small. High Detail behaves as Medium
+on the phone; the picture still steps itself down when the graphics card falls behind. The
+launcher icon is cut from the game's own title art, and lives under
+`android/app/src/main/res`. If the game closes itself, say `adb logcat -s water:V` while it
+starts: the last line before the end names the room where the pour failed.
+
 ## Test
 
 ```
