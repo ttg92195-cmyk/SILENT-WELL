@@ -12,7 +12,7 @@
             android:name="android.app.NativeActivity"
             android:exported="true"
             android:screenOrientation="sensorLandscape"
-            android:layoutInDisplayCutoutMode="shortEdges"
+            android:windowLayoutInDisplayCutoutMode="shortEdges"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:launchMode="singleTask">
             <meta-data android:name="android.app.lib_name" android:value="water" />
