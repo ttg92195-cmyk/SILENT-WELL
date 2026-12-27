@@ -217,7 +217,10 @@ void Renderer::makeMaterials(int size) {
         glGetFloatv(0x84FF /* GL_MAX_TEXTURE_MAX_ANISOTROPY */, &most);
         if (glGetError() == GL_NO_ERROR) glTexParameterf(GL_TEXTURE_2D_ARRAY, 0x84FE, std::min(most, 8.0f));
     }
-    const GLuint height = texture2D(size, size, GL_R16F, GL_RED, GL_FLOAT, nullptr, GL_NEAREST, GL_REPEAT);
+    // The height the normals grow from is asked for as a float, but a machine that will not
+    // draw onto floats is handed bytes: a little steeper in its steps, but standing.
+    const GLenum heightKind = colorRenderable(GL_R16F);
+    const GLuint height = texture2D(size, size, heightKind, textureFormatOf(heightKind), textureTypeOf(heightKind), nullptr, GL_NEAREST, GL_REPEAT);
     GLuint fbo;
     glGenFramebuffers(1, &fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -394,7 +397,11 @@ void Renderer::resize(int width, int height, float renderScale) {
     outW_ = std::max(width, 16);
     outH_ = std::max(height, 16);
     const int w = std::max(16, static_cast<int>(outW_ * renderScale * kPace[pace_])), h = std::max(16, static_cast<int>(outH_ * renderScale * kPace[pace_]));
-    g_.make(w, h, {GL_RGBA8, GL_RGBA16F, GL_R11F_G11F_B10F}, true);
+    // The second picture carries a normal, which leans either way, and a metal that says no
+    // in negatives. If the machine will not draw onto floats, it is asked instead for signed
+    // bytes: they hold -1 as -1, so the light keeps its directions where plain bytes would
+    // have tipped every normal into the sky and gone half the rooms dark.
+    g_.make(w, h, {GL_RGBA8, GL_RGBA16F, GL_R11F_G11F_B10F}, true, {GL_RGBA8, GL_RGBA8_SNORM, GL_RGBA8});
     scene_.make(w, h, {GL_RGBA16F}, false);
     fogged_.make(w, h, {GL_RGBA16F}, false);
     film_.make(outW_, outH_, {GL_RGBA8}, false);
@@ -534,8 +541,7 @@ void Renderer::draw(const View& v, GLuint output) {
     if (!clocks_[0]) glGenQueries(4, clocks_);
 #ifdef WATER_GLES
     if (!gpuTimer_) {
-        const char* have = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
-        gpuTimer_ = have && std::strstr(have, "GL_EXT_disjoint_timer_query") != nullptr;
+        gpuTimer_ = hasExtension("GL_EXT_disjoint_timer_query");
         if (gpuTimer_) {
             auto fn = eglGetProcAddress("glGetQueryObjectui64vEXT");
             if (!fn) fn = eglGetProcAddress("glGetQueryObjectui64v");

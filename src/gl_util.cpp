@@ -9,43 +9,53 @@
 
 // One lookup, at the first picture: what this machine will draw a float picture onto.
 // A phone is free to refuse float framebuffers, and then the game runs on plain bytes,
-// a little plainer, instead of dying before its first room.
+// a little plainer, instead of dying before its first room. No list of names is trusted:
+// GLES 3 keeps its extensions behind glGetStringi, and some phones that still answer the
+// old string answer it with nothing. So the GL itself is asked: a small picture is made
+// for real, and the word of the framebuffer is the only word worth having. If the light
+// falls on bytes where floats were asked, the normals and the glow lose their range, and
+// a room can go dark for no reason anyone can name - so this question is worth asking well.
 struct Floatness { bool full = false, half = false; };
+
+// Can this machine truly draw onto a picture of this kind? An 8 by 8 attempt, not a promise.
+static bool paintable(GLenum internal) {
+    const GLuint t = texture2D(8, 8, internal, textureFormatOf(internal), textureTypeOf(internal), nullptr, GL_NEAREST, GL_CLAMP_TO_EDGE);
+    GLuint fbo;
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
+    const bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &t);
+    return ok;
+}
 
 static Floatness floatness() {
     static const Floatness have = [] {
         Floatness f;
-#ifdef WATER_GLES
-        GLint major = 0, minor = 0;
-        glGetIntegerv(GL_MAJOR_VERSION, &major);
-        glGetIntegerv(GL_MINOR_VERSION, &minor);
-        if (major > 3 || (major == 3 && minor >= 2)) f.full = f.half = true;  // GLES 3.2 keeps the floats to itself
-        else {
-            const char* list = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
-            if (list) {
-                f.full = std::strstr(list, "EXT_color_buffer_float") != nullptr;
-                f.half = f.full || std::strstr(list, "EXT_color_buffer_half_float") != nullptr;
-            }
+        if (paintable(GL_RGBA16F)) {  // the least a lit room asks of a machine
+            f.half = true;
+            f.full = paintable(GL_R11F_G11F_B10F) && paintable(GL_R16F);
         }
-#else
-        f.full = f.half = true;
-#endif
         return f;
     }();
     return have;
 }
 
 // GLES is strict about what may be paired with what. Desktop GL forgives; a phone does not.
-static GLenum sizedType(GLenum internal) {
+GLenum textureTypeOf(GLenum internal) {
     switch (internal) {
         case GL_RGBA8: case GL_RGB8: case GL_R8: case GL_SRGB8_ALPHA8:
             return GL_UNSIGNED_BYTE;
+        case GL_RGBA8_SNORM:
+            return GL_BYTE;  // signed, so a normal may lean either way
         default:
             return GL_FLOAT;  // the float kinds, and the depth
     }
 }
 
-static GLenum sizedFormat(GLenum internal) {
+GLenum textureFormatOf(GLenum internal) {
     switch (internal) {
         case GL_R8: case GL_R16F: return GL_RED;
         case GL_RG16F: return GL_RG;
@@ -55,13 +65,15 @@ static GLenum sizedFormat(GLenum internal) {
 }
 
 // What a framebuffer here will take, choosing plainer colors when floats are refused.
-static GLenum renderable(GLenum internal) {
+GLenum colorRenderable(GLenum internal) {
     const Floatness f = floatness();
     switch (internal) {
         case GL_RGBA16F: case GL_RGB16F:
             return f.full || f.half ? internal : GL_RGBA8;
         case GL_R11F_G11F_B10F:
             return f.full ? internal : (f.half ? GL_RGBA16F : GL_RGBA8);
+        case GL_R16F:
+            return f.full ? internal : GL_R8;  // half floats alone do not make this one drawable
         default:
             return internal;
     }
@@ -84,11 +96,14 @@ static std::string source(const std::string& name) {
 static GLuint compile(GLenum type, const std::string& name) {
 #ifdef WATER_GLES
     // A phone wants its own version, and a size for everything: some of the light comes
-    // through textures, and the low default would flatten it.
+    // through textures, and the low default would flatten it. The shadow samplers the GL
+    // would hand to the comparisons at its smallest size, and shadows would step and speak
+    // in bands instead of falling softly, so they are asked for the largest too.
     const std::string text = "#version 300 es\n"
                              "precision highp float;\nprecision highp int;\n"
                              "precision highp sampler2D;\nprecision highp sampler3D;\n"
-                             "precision highp sampler2DArray;\n" + source(name);
+                             "precision highp sampler2DArray;\nprecision highp sampler2DShadow;\n"
+                             "precision highp samplerCubeShadow;\nprecision highp sampler2DArrayShadow;\n" + source(name);
 #else
     const std::string text = "#version 330 core\n" + source(name);
 #endif
@@ -147,16 +162,16 @@ GLuint texture2D(int w, int h, GLenum internal, GLenum format, GLenum type, cons
     return t;
 }
 
-void Target::make(int width, int height, std::vector<GLenum> formats, bool withDepth) {
-    free();
+// One attempt at a framebuffer of these kinds. False, and everything it took is given back.
+bool Target::paint(int width, int height, const std::vector<GLenum>& formats, bool withDepth) {
     w = width;
     h = height;
     glGenFramebuffers(1, &fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     std::vector<GLenum> bufs;
-    for (size_t k = 0; k < formats.size(); ++k) {
-        const GLenum internal = renderable(formats[k]);
-        color[k] = texture2D(w, h, internal, sizedFormat(internal), sizedType(internal), nullptr, GL_LINEAR, GL_CLAMP_TO_EDGE);
+    for (size_t k = 0; k < formats.size() && k < 3; ++k) {
+        const GLenum internal = colorRenderable(formats[k]);
+        color[k] = texture2D(w, h, internal, textureFormatOf(internal), textureTypeOf(internal), nullptr, GL_LINEAR, GL_CLAMP_TO_EDGE);
         const GLenum slot = GL_COLOR_ATTACHMENT0 + static_cast<GLenum>(k);
         glFramebufferTexture2D(GL_FRAMEBUFFER, slot, GL_TEXTURE_2D, color[k], 0);
         bufs.push_back(slot);
@@ -172,12 +187,26 @@ void Target::make(int width, int height, std::vector<GLenum> formats, bool withD
     } else {
         glDrawBuffers(static_cast<GLsizei>(bufs.size()), bufs.data());
     }
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        std::ostringstream why;
-        why << std::hex << "framebuffer not supported:";
-        for (GLenum f : formats) why << " " << f;
-        throw std::runtime_error(why.str());
-    }
+    const bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (!ok) free();
+    return ok;
+}
+
+void Target::make(int width, int height, std::vector<GLenum> formats, bool withDepth, const std::vector<GLenum>& plain) {
+    // Whatever it held before is given back first: a room resized keeps nothing of the old
+    // picture. Then the kinds the room was drawn for. If the machine refuses them, the
+    // caller's plain kinds are tried: bytes instead of floats, signed where the picture must
+    // lean both ways, so the game stands on a machine that would otherwise have gone dark
+    // or not at all.
+    free();
+    if (paint(width, height, formats, withDepth)) return;
+    free();
+    if (!plain.empty() && paint(width, height, plain, withDepth)) return;
+    free();
+    std::ostringstream why;
+    why << std::hex << "framebuffer not supported:";
+    for (GLenum f : formats) why << " " << f;
+    throw std::runtime_error(why.str());
 }
 
 void Target::use() const {
@@ -208,6 +237,18 @@ void drawTo(int attachments) {
 #else
     (void)attachments;
 #endif
+}
+
+// Is one extension among the ones this machine has? Asked one name at a time, the way GLES 3
+// wants it asked: there the long string is gone, and a phone may answer it with nothing at all.
+bool hasExtension(const char* name) {
+    GLint n = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+    for (GLint k = 0; k < n; ++k) {
+        const char* one = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(k)));
+        if (one && !std::strcmp(one, name)) return true;
+    }
+    return false;
 }
 
 GLuint picture(const std::string& path) {
