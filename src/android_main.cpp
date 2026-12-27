@@ -106,8 +106,11 @@ Button hudAt(float lx, float ly) {
 int32_t onInput(android_app* app, AInputEvent* event) {
     const int32_t type = AInputEvent_getType(event);
     if (type != AINPUT_EVENT_TYPE_MOTION) {
-        if (AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getKeyCode(event) == AKEYCODE_BACK) {
-            touches.pending.back = true;
+        if (AKeyEvent_getKeyCode(event) == AKEYCODE_BACK) {
+            // Every back event is taken, the down and the up and the repeats between:
+            // one left unanswered is the phone's invitation to close the game behind us.
+            if (AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(event) == 0)
+                touches.pending.back = true;
             return 1;
         }
         return 0;
