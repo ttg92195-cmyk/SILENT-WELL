@@ -17,7 +17,9 @@ jobs:
           java-version: '17'
 
       - name: Build the APK
-        run: gradle -p android --no-daemon assembleDebug
+        # Our own wrapper pins Gradle 8.9 to pair with AGP 8.5.2, so a runner image
+        # carrying a newer Gradle can no longer pull the ground from under the build.
+        run: ./gradlew -p android --no-daemon assembleDebug
 
       - name: Upload the APK
         uses: actions/upload-artifact@v4
