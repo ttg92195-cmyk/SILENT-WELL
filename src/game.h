@@ -26,7 +26,7 @@ struct Settings {
     bool fullscreen = true;
     float renderScale() const { return detail == 0 ? 0.6f : detail == 1 ? 0.8f : 1.0f; }
     void load(const std::string& path);
-    void save(const std::string& path) const;
+    bool save(const std::string& path) const;  // false when the notebook would not open; the caller says so
 };
 
 struct Input {

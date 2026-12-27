@@ -32,9 +32,11 @@ void Settings::load(const std::string& path) {
         if (key == "fullscreen") fullscreen = v != 0;
     }
 }
-void Settings::save(const std::string& path) const {
+bool Settings::save(const std::string& path) const {
     std::ofstream f(path);
+    if (!f.is_open()) return false;
     f << "look " << look << "\nvolume " << volume << "\nvoices " << voices << "\nweather " << weather << "\nbrightness " << brightness << "\ndetail " << detail << "\nfullscreen " << fullscreen << "\n";
+    return f.good();
 }
 
 std::string Chapter::prompt(const Game& g, const std::string& id) const {

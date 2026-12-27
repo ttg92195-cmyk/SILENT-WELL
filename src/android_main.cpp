@@ -80,15 +80,26 @@ void complain(const std::string& what) {
     LOG("fatal: %s", what.c_str());
 }
 
+// Where the settings are kept. An empty answer means: no ground was given, and the
+// game goes on with what it was born knowing, for a lost notebook is not worth a
+// closed game. The file lives in the app's own private ground, where no permission
+// is ever asked of the player and no other app may reach it.
 std::string settingsPath() {
-    std::error_code ignored;
+    std::error_code trouble;
     // Most phones say where private files go; a few hand over nothing, and then the outside is asked.
     const char* home = activity_->internalDataPath && *activity_->internalDataPath
         ? activity_->internalDataPath
         : activity_->externalDataPath;
-    if (!home || !*home) throw std::runtime_error("nowhere to keep the settings");
+    if (!home || !*home) {
+        LOG("no ground was given for the settings; they will live in memory alone");
+        return "";
+    }
     const std::string dir = std::string(home) + "/.config/what-the-water-was-told";
-    std::filesystem::create_directories(dir, ignored);
+    std::filesystem::create_directories(dir, trouble);
+    if (trouble) {
+        LOG("no room could be made for the settings: %s", trouble.message().c_str());
+        return "";
+    }
     return dir + "/settings.ini";
 }
 
@@ -521,7 +532,9 @@ int run(android_app* app) {
 
         game.update(dt, in);
         if (game.settingsChanged()) {
-            settings.save(settingsFile);
+            // An empty path means the phone gave no ground: the settings stay in memory for this run.
+            if (!settingsFile.empty() && !settings.save(settingsFile))
+                LOG("the settings would not be written to %s", settingsFile.c_str());
             audio.volume(settings.volume);
             audio.voices(settings.voices);
             audio.weather(settings.weather);
