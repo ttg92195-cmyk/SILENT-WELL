@@ -8,8 +8,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -79,6 +83,37 @@ ANativeActivity* activity_ = nullptr;
 void complain(const std::string& what) {
     LOG("fatal: %s", what.c_str());
 }
+
+// The same words, kept on the phone's own ground where they outlive the glass:
+// /data/user/0/com.ttg92195.silentwell/files/water-fail.log, one line a visit.
+void logFile(const std::string& what) {
+    if (!activity_ || !activity_->internalDataPath || !*activity_->internalDataPath) return;
+    std::ofstream out(std::string(activity_->internalDataPath) + "/water-fail.log", std::ios::app);
+    if (!out) return;
+    const std::time_t now = std::time(nullptr);
+    char stamp[64] = {};
+    std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+    out << '[' << stamp << "] " << what << '\n';
+}
+
+// What went wrong, kept from whichever hand slipped first. Five places build at once,
+// and two of them failing together would tear the same page without a lock.
+struct Trouble {
+    std::mutex lock;
+    std::exception_ptr held_;
+    bool held() {
+        const std::lock_guard<std::mutex> guard(lock);
+        return held_ != nullptr;
+    }
+    void take() {
+        const std::lock_guard<std::mutex> guard(lock);
+        if (!held_) held_ = std::current_exception();
+    }
+    std::exception_ptr get() {
+        const std::lock_guard<std::mutex> guard(lock);
+        return held_;
+    }
+};
 
 // Where the settings are kept. An empty answer means: no ground was given, and the
 // game goes on with what it was born knowing, for a lost notebook is not worth a
@@ -349,6 +384,68 @@ void loadingFrame(android_app* app, Ui& ui, int done, int total, const char* lin
     eglSwapBuffers(display_, surface_);
 }
 
+// The reason the water did not come, held on the glass: readable, photographable, and kept
+// in logcat and in water-fail.log, so a phone that never shows its log can still tell us.
+// The pouring stops for good here; the words stay until the phone takes the game away.
+void failScreen(android_app* app, Ui& ui, std::exception_ptr held) {
+    std::string why;
+    try {
+        std::rethrow_exception(held);
+    } catch (const std::exception& e) {
+        why = e.what();
+    } catch (...) {
+        why = "something unknown stopped the water";
+    }
+    complain(why);
+    logFile(why);
+
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+    while (!app->destroyRequested && std::chrono::steady_clock::now() < until) {
+        int events;
+        android_poll_source* source = nullptr;
+        while (ALooper_pollAll(0, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
+            if (source) source->process(app, source);
+        }
+        if (app->destroyRequested) break;
+        if (!surfaced || surface_ == EGL_NO_SURFACE) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            continue;
+        }
+        const int w = ANativeWindow_getWidth(app->window), h = ANativeWindow_getHeight(app->window);
+        if (w <= 0 || h <= 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            continue;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, w, h);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ui.begin(w, h, 0);
+        const float wide = ui.width();
+        ui.centered(Face::Type, 34, wide / 2, 96, "The water did not come.", {0.76f, 0.30f, 0.24f, 1});
+        // The reason, wrapped to the glass. A line break in the report begins a new line;
+        // anything that does not fit the screen is kept in the file and in logcat.
+        std::vector<std::string> lines;
+        std::istringstream parts(why);
+        std::string piece;
+        while (std::getline(parts, piece)) {
+            const std::vector<std::string> wrapped = ui.wrap(Face::Serif, 24, piece, wide - 220);
+            lines.insert(lines.end(), wrapped.begin(), wrapped.end());
+        }
+        if (lines.empty()) lines.push_back("the reason was not written down");
+        if (lines.size() > 20) lines.resize(20);
+        float y = 180;
+        for (const std::string& line : lines) {
+            ui.text(Face::Serif, 24, 110, y, line, {0.72f, 0.70f, 0.66f, 1});
+            y += 36;
+        }
+        ui.centered(Face::Type, 22, wide / 2, 1030, "it stays here a while - a photograph of it tells the mender", {0.45f, 0.44f, 0.42f, 0.8f});
+        eglSwapBuffers(display_, surface_);
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    ANativeActivity_finish(app->activity);
+}
+
 int run(android_app* app) {
     activity_ = app->activity;
     LOG("the water begins to move");
@@ -401,15 +498,23 @@ int run(android_app* app) {
     Ui ui;
     ui.init();
 
+    // Everything gathered back: the surface, the context, the display. Said once, and the same at every leaving.
+    const auto letGo = [&] {
+        eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (surface_ != EGL_NO_SURFACE) eglDestroySurface(display_, surface_);
+        eglDestroyContext(display_, context_);
+        eglTerminate(display_);
+    };
+
     // The pouring: twenty steps from here to the first room, each one answered, each one shown.
     std::atomic<int> done{0};
-    std::exception_ptr trouble;
+    Trouble trouble;
     const auto step = [&](const char* what, auto&& work) {
-        if (!trouble) {
+        if (!trouble.held()) {
             try {
                 work();
             } catch (...) {
-                trouble = std::current_exception();
+                trouble.take();
                 LOG("failed at %s", what);
             }
         }
@@ -455,19 +560,31 @@ int run(android_app* app) {
     uphill.join();
     top.join();
     hill.join();
-    if (trouble) std::rethrow_exception(trouble);
+    if (trouble.held()) {
+        failScreen(app, ui, trouble.get());
+        letGo();
+        return 1;
+    }
     if (app->destroyRequested) return 0;  // the phone gave up while the pour ran; no light is needed then
 
     Renderer renderer;
     step("the light", [&] { renderer.init(1024); });
-    if (trouble) std::rethrow_exception(trouble);
+    if (trouble.held()) {
+        failScreen(app, ui, trouble.get());
+        letGo();
+        return 1;
+    }
     const Place* const rooms[11] = {&world, &room, &counter, &yard, &street, &ruin, &lesson, &hollow, &meeting, &home, &kitchen};
     for (const Place* p : rooms) {
         if (!waitSurface()) return 0;  // the phone turned away mid-pour; wait, then go on where it left off
         step("a room", [&] { renderer.load(*p, ui); });
         pour();
     }
-    if (trouble) std::rethrow_exception(trouble);
+    if (trouble.held()) {
+        failScreen(app, ui, trouble.get());
+        letGo();
+        return 1;
+    }
     LOG("the water is in");
     Office office(room);
     Diner diner(counter);
@@ -557,10 +674,7 @@ int run(android_app* app) {
             if (app->destroyRequested) break;
         }
     }
-    eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    if (surface_ != EGL_NO_SURFACE) eglDestroySurface(display_, surface_);
-    eglDestroyContext(display_, context_);
-    eglTerminate(display_);
+    letGo();
     return 0;
 }
 
@@ -571,6 +685,7 @@ void android_main(struct android_app* app) {
         run(app);
     } catch (const std::exception& e) {
         complain(e.what());
+        logFile(e.what());
         ANativeActivity_finish(app->activity);
         // Stay a while so the message can be read in logcat.
         std::this_thread::sleep_for(std::chrono::seconds(4));
