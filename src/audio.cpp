@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -17,6 +18,14 @@
 #define MA_NO_RESOURCE_MANAGER
 #define MA_NO_NODE_GRAPH
 #include <miniaudio.h>
+
+// What the phone should hear about its own sound: a silence nobody can explain is worse than one that is named.
+#if defined(__ANDROID__)
+#include <android/log.h>
+#define WATER_LOG(...) __android_log_print(ANDROID_LOG_INFO, "water", __VA_ARGS__)
+#else
+#define WATER_LOG(...) ((void)sizeof((__VA_ARGS__)))
+#endif
 
 #include "assets.h"
 
@@ -1045,6 +1054,7 @@ struct Audio::Impl {
     uint64_t clock = 0;
     ma_device device{};
     std::atomic<bool> running = false;  // the device thread and the app thread both ask
+    std::atomic<bool> wanted = true;  // the pause the phone asked for, remembered even before the device exists
 
     std::vector<Buffer>& bank(Sound s) { return once[static_cast<int>(s)]; }
     void add(Sound s, float gain, float pitch, bool placed, glm::vec3 at) {
@@ -1204,6 +1214,7 @@ Audio::~Audio() {
 
 void Audio::start(bool device) {
     Impl& m = *impl_;
+    const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
     m.windL = wind(3);
     m.windR = wind(4);
     m.droneBuf = drone();
@@ -1265,25 +1276,40 @@ void Audio::start(bool device) {
     m.bank(Sound::Knock) = {knock(157), knock(158)};
     m.bank(Sound::Feet) = {feet(172), feet(173), feet(174)};
     m.bank(Sound::Creak) = {strain(159, 1.3f, 26, 48, 310, 0.15f), strain(160, 0.9f, 58, 31, 370, 0.15f), strain(166, 1.7f, 20, 38, 260, 0.15f)};
+    WATER_LOG("the sounds are made in %d ms", static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count()));
     if (!device) return;
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
     cfg.playback.format = ma_format_f32;
     cfg.playback.channels = 2;
     cfg.sampleRate = kRate;
+#if defined(__ANDROID__)
+    // The mixer is heavier than the phone is fast: ten milliseconds would run dry and crackle. Forty leaves it room.
+    cfg.periodSizeInMilliseconds = 40;
+#endif
     cfg.pUserData = &m;
     cfg.dataCallback = [](ma_device* d, void* out, const void*, ma_uint32 frames) {
         Impl* self = static_cast<Impl*>(d->pUserData);
         std::lock_guard<std::mutex> hold(self->lock);
         self->mix(static_cast<float*>(out), static_cast<int>(frames));
     };
-    // A machine with no sound card still gets a game.
-    if (ma_device_init(nullptr, &cfg, &m.device) != MA_SUCCESS) return;
+    // A machine with no sound card still gets a game, but the log says so.
+    const ma_result opened = ma_device_init(nullptr, &cfg, &m.device);
+    if (opened != MA_SUCCESS) {
+        WATER_LOG("no loudspeaker: ma_device_init says %d, so the game goes on without sound", static_cast<int>(opened));
+        return;
+    }
     m.running = true;
-    ma_device_start(&m.device);
+    if (ma_device_start(&m.device) != MA_SUCCESS) {
+        WATER_LOG("the loudspeaker would not start; when the phone comes back it will try again");
+    } else if (m.device.pContext) {
+        WATER_LOG("sound is up on the %s backend", ma_get_backend_name(m.device.pContext->backend));
+    }
+    if (!m.wanted) ma_device_stop(&m.device);  // the phone looked away while the sounds were still being made
 }
 
 void Audio::pauseDevice(bool paused) {
     Impl& m = *impl_;
+    m.wanted = !paused;  // even when the device is still being built, so a late start knows
     if (!m.running) return;
     if (paused) ma_device_stop(&m.device);
     else ma_device_start(&m.device);
@@ -1296,6 +1322,7 @@ void Audio::render(float* stereo, int frames) {
 }
 float Audio::speak(const std::string& name, Heard how, glm::vec3 at, float gain) {
     const std::string file = name.empty() ? "" : assetOr("assets/voices/" + name + ".mp3", "");
+    if (!name.empty() && file.empty()) WATER_LOG("no recording for %s", name.c_str());
     Impl::Speech s;
     if (!file.empty()) {
         ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 1, kRate);
@@ -1304,6 +1331,8 @@ float Audio::speak(const std::string& name, Heard how, glm::vec3 at, float gain)
         if (ma_decode_memory(file.data(), file.size(), &cfg, &frames, &pcm) == MA_SUCCESS) {
             s.buf.assign(static_cast<float*>(pcm), static_cast<float*>(pcm) + frames);
             ma_free(pcm, nullptr);
+        } else {
+            WATER_LOG("the recording %s would not open", name.c_str());
         }
     }
     const float seconds = static_cast<float>(s.buf.size()) / kRateF;
